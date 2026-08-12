@@ -2802,8 +2802,11 @@ static bool ggml_hexagon_supported_mul_mat(const struct ggml_hexagon_session * s
                 return false;
             }
 
-            // hardcoded limit to refuse the lm-head for now
-            if (src0->ne[1] > 32768) {
+            // The lm-head is not supported yet. A size-only check misses small-vocabulary
+            // models, including tied token embeddings used as the output projection.
+            if (strcmp(src0->name, "output.weight") == 0 ||
+                strcmp(src0->name, "token_embd.weight") == 0 ||
+                src0->ne[1] > 32768) {
                 return false;
             }
 
