@@ -7,6 +7,7 @@
 #include "fwht.cuh"
 #include "getrows.cuh"
 #include "mmq-few.cuh"
+#include "mmq-mma-sm70.cuh"
 #include "mmvf.cuh"
 #include "mmvq.cuh"
 
@@ -495,6 +496,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
             return false;
         }
         ggml_cuda_mul_mat_f(ctx, src0, src1, nullptr, dst);
+        return false;
+    }
+    if (!use_mmq_few && ggml_cuda_should_use_mmq_mma_sm70(src0, src1, dst, cc)) {
+        ggml_cuda_mul_mat_q_mma_sm70(ctx, src0, src1, dst);
         return false;
     }
     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
