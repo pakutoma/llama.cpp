@@ -1896,6 +1896,96 @@ static const ggml_backend_buffer_i ggml_backend_meta_buffer_iface = {
     /* .cpy_tensor_n    = */ NULL,
 };
 
+bool ggml_backend_meta_copy_tensor_to_simple(const ggml_tensor * src, ggml_tensor * dst) {
+    if (!src || !dst || !src->buffer || !dst->buffer) {
+        return false;
+    }
+    if (!ggml_backend_buffer_is_meta(src->buffer) ||
+            ggml_backend_buffer_is_meta(dst->buffer) ||
+            ggml_backend_buffer_is_host(dst->buffer)) {
+        return false;
+    }
+    if (!ggml_is_contiguous(src) || !ggml_is_contiguous(dst)) {
+        return false;
+    }
+
+    ggml_backend_buffer_t dbuf = dst->view_src ? dst->view_src->buffer : dst->buffer;
+    const size_t n_bufs = ggml_backend_meta_buffer_n_bufs(src->buffer);
+    const ggml_backend_meta_split_state split_state = ggml_backend_meta_get_split_state(src, /*assume_sync =*/ false);
+
+    if (split_state.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+        size_t best_j = 0;
+        for (size_t j = 0; j < n_bufs; ++j) {
+            const ggml_tensor * simple_j = ggml_backend_meta_buffer_simple_tensor(src, j);
+            ggml_backend_buffer_t sbuf = simple_j->view_src ? simple_j->view_src->buffer : simple_j->buffer;
+            if (sbuf->buft == dbuf->buft) {
+                best_j = j;
+                break;
+            }
+        }
+        const ggml_tensor * simple_src = ggml_backend_meta_buffer_simple_tensor(src, best_j);
+        return ggml_backend_buffer_copy_tensor(simple_src, dst);
+    }
+
+    if (split_state.axis == GGML_BACKEND_SPLIT_AXIS_0 &&
+            split_state.n_segments == 1 && split_state.nr[0] == 1 &&
+            src->ne[2] == 1 && src->ne[3] == 1 &&
+            src->ne[1] >= 1 && src->ne[1] <= 64 &&
+            dbuf->iface.cpy_tensor_n != nullptr) {
+        const int64_t blck_size = ggml_blck_size(src->type);
+        const int64_t n_rows    = src->ne[1];
+
+        std::vector<ggml_tensor> src_views;
+        std::vector<ggml_tensor> dst_views;
+        src_views.reserve(n_bufs * (size_t) n_rows);
+        dst_views.reserve(n_bufs * (size_t) n_rows);
+
+        size_t col_off_bytes = 0;
+        for (size_t j = 0; j < n_bufs; ++j) {
+            const ggml_tensor * simple_j = ggml_backend_meta_buffer_simple_tensor(src, j);
+            const int64_t ne0_j = simple_j->ne[0];
+            if (ne0_j == 0) {
+                continue;
+            }
+            if (ne0_j % blck_size != 0) {
+                return false;
+            }
+            const size_t nbytes_j = (size_t) (ne0_j / blck_size) * src->nb[0];
+            ggml_backend_buffer_t sbuf = simple_j->view_src ? simple_j->view_src->buffer : simple_j->buffer;
+
+            for (int64_t r = 0; r < n_rows; ++r) {
+                ggml_tensor sv = {};
+                sv.type   = src->type;
+                sv.ne[0]  = ne0_j; sv.ne[1] = 1; sv.ne[2] = 1; sv.ne[3] = 1;
+                sv.nb[0]  = src->nb[0];
+                sv.nb[1]  = nbytes_j; sv.nb[2] = nbytes_j; sv.nb[3] = nbytes_j;
+                sv.buffer = sbuf;
+                sv.data   = (char *) simple_j->data + (size_t) r * simple_j->nb[1];
+
+                ggml_tensor dv = sv;
+                dv.buffer = dbuf;
+                dv.data   = (char *) dst->data + (size_t) r * dst->nb[1] + col_off_bytes;
+
+                src_views.push_back(sv);
+                dst_views.push_back(dv);
+            }
+            col_off_bytes += nbytes_j;
+        }
+        if (col_off_bytes != src->nb[1] || src_views.empty()) {
+            return false;
+        }
+        std::vector<const ggml_tensor *> src_ptrs(src_views.size());
+        std::vector<ggml_tensor *>       dst_ptrs(dst_views.size());
+        for (size_t i = 0; i < src_views.size(); ++i) {
+            src_ptrs[i] = &src_views[i];
+            dst_ptrs[i] = &dst_views[i];
+        }
+        return dbuf->iface.cpy_tensor_n(dbuf, src_ptrs.data(), dst_ptrs.data(), src_ptrs.size());
+    }
+
+    return false;
+}
+
 bool ggml_backend_buffer_is_meta(ggml_backend_buffer_t buf) {
     return buf != nullptr && buf->iface.free_buffer == ggml_backend_meta_buffer_iface.free_buffer;
 }

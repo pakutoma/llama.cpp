@@ -305,6 +305,8 @@ extern "C" {
 #    define GGML_BACKEND_DL_SCORE_IMPL(score_fn)
 #endif
 
+    GGML_API bool ggml_backend_meta_copy_tensor_to_simple(const struct ggml_tensor * src, struct ggml_tensor * dst);
+
 #ifdef  __cplusplus
 }
 #endif

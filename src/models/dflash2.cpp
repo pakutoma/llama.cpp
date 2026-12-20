@@ -138,8 +138,17 @@ static void build_dflash2_selector(llm_graph_context & g, const llama_model & mo
     const int64_t block_size = std::min<int64_t>(tokens_per_block, hparams.dflash_block_size);
     const int64_t row_used   = top_k + top_k * top_k;
 
-    ggml_tensor * candidates  = ggml_top_k(ctx0, res->t_logits, top_k);
-    ggml_tensor * logits_rows = ggml_reshape_3d(ctx0, res->t_logits, 1, res->t_logits->ne[0], n_tokens);
+    // When sharing a SPLIT_MODE_TENSOR target lm_head, res->t_logits is SPLIT_AXIS_0 on the
+    // meta backend which cannot run row-wise GGML_OP_TOP_K. Materialize it on the draft device once.
+    ggml_tensor * logits_sel = res->t_logits;
+    if (g.cparams.ctx_other && llama_get_model(g.cparams.ctx_other)->split_mode() == LLAMA_SPLIT_MODE_TENSOR &&
+            model.split_mode() != LLAMA_SPLIT_MODE_TENSOR) {
+        logits_sel = ggml_cont(ctx0, res->t_logits);
+        g.cb(logits_sel, "dflash2_sel_logits", -1);
+    }
+    ggml_tensor * candidates  = ggml_top_k(ctx0, logits_sel, top_k);
+    g.cb(candidates, "dflash2_sel_topk", -1);
+    ggml_tensor * logits_rows = ggml_reshape_3d(ctx0, logits_sel, 1, logits_sel->ne[0], n_tokens);
     ggml_tensor * unary       = ggml_reshape_2d(ctx0,
             ggml_get_rows(ctx0, logits_rows, candidates), top_k, n_tokens);
     ggml_tensor * gate        = g.build_lora_mm(model.dflash_selector_hidden, res->t_embd);
