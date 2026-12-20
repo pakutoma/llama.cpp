@@ -1,6 +1,7 @@
 #include "llama-context.h"
 
 #include "ggml.h"
+#include "ggml-backend-meta.h"
 #include "llama-arch.h"
 #include "llama-graph.h"
 #include "llama-impl.h"
@@ -1764,26 +1765,41 @@ void llama_context::set_embeddings_layer_inp_dev(bool value) {
     layer_inp_dev_alloc();
 }
 
-bool llama_context::supports_embd_row() const {
-    // the DFlash/DSpark decoder graphs read the device buffer
+ggml_tensor * llama_context::get_layer_inp_src() const {
     if (model.arch != LLM_ARCH_DFLASH) {
-        return false;
+        return nullptr;
     }
 
-    const ggml_tensor * src = cparams.ctx_other ? cparams.ctx_other->get_layer_inp_dev() : nullptr;
+    ggml_tensor * src = cparams.ctx_other ? cparams.ctx_other->get_layer_inp_dev() : nullptr;
     if (src == nullptr) {
-        return false;
+        return nullptr;
+    }
+
+    // If the target layer_inp_dev lives in a MIRRORED meta buffer (SPLIT_MODE_TENSOR),
+    // return the underlying concrete tensor on one of this draft model devices directly (zero copy).
+    for (const auto & dev : model.devices) {
+        if (ggml_tensor * simple = ggml_backend_meta_get_simple_tensor_for_dev(src, dev.dev)) {
+            return simple;
+        }
     }
 
     // backends also includes devices added only for ctx_other. Using one of those can copy the entire target buffer before GET_ROWS.
     ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(src->buffer);
     for (const auto & dev : model.devices) {
         if (ggml_backend_dev_supports_buft(dev.dev, buft)) {
-            return true;
+            return src;
         }
     }
 
-    return backend_cpu && ggml_backend_supports_buft(backend_cpu, buft);
+    if (backend_cpu && ggml_backend_supports_buft(backend_cpu, buft)) {
+        return src;
+    }
+
+    return nullptr;
+}
+
+bool llama_context::supports_embd_row() const {
+    return get_layer_inp_src() != nullptr;
 }
 
 ggml_backend_t llama_context::backend_from_dev(ggml_backend_dev_t dev) const {
@@ -3452,7 +3468,7 @@ llm_graph_params llama_context::graph_params(
         /*.cross       =*/ &cross,
         /*.moe_cache   =*/ moe_cache.get(),
         /*.layer_inp_dev =*/ layer_inp_dev,
-        /*.layer_inp_src =*/ supports_embd_row() ? cparams.ctx_other->get_layer_inp_dev() : nullptr,
+        /*.layer_inp_src =*/ get_layer_inp_src(),
         /*.h_nextn_dev   =*/ cparams.embeddings_nextn_dev ? h_nextn_dev : nullptr,
         /*.h_nextn_src   =*/ supports_state_row() ? cparams.ctx_state_src->get_h_nextn_dev() : nullptr,
         /*.w_scales    =*/ &model.w_scales,

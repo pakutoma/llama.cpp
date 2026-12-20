@@ -2,6 +2,7 @@
 #include "ggml-impl.h"
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"
+#include "ggml-backend-meta.h"
 #include "ggml-alloc.h"
 #include "ggml-cpp.h"
 
@@ -1895,6 +1896,28 @@ static const ggml_backend_buffer_i ggml_backend_meta_buffer_iface = {
     /* .get_tensor_n    = */ NULL,
     /* .cpy_tensor_n    = */ NULL,
 };
+
+struct ggml_tensor * ggml_backend_meta_get_simple_tensor_for_dev(const struct ggml_tensor * tensor, ggml_backend_dev_t dev) {
+    if (!tensor || !dev || !tensor->buffer || !ggml_backend_buffer_is_meta(tensor->buffer)) {
+        return nullptr;
+    }
+    const ggml_backend_meta_split_state split_state = ggml_backend_meta_get_split_state(tensor, /*assume_sync =*/ false);
+    if (split_state.axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+        return nullptr;
+    }
+    const size_t n_bufs = ggml_backend_meta_buffer_n_bufs(tensor->buffer);
+    for (size_t j = 0; j < n_bufs; ++j) {
+        ggml_tensor * simple_j = ggml_backend_meta_buffer_simple_tensor(tensor, j);
+        if (!simple_j || !simple_j->buffer) {
+            continue;
+        }
+        ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(simple_j->buffer);
+        if (ggml_backend_dev_supports_buft(dev, buft)) {
+            return simple_j;
+        }
+    }
+    return nullptr;
+}
 
 bool ggml_backend_meta_copy_tensor_to_simple(const ggml_tensor * src, ggml_tensor * dst) {
     if (!src || !dst || !src->buffer || !dst->buffer) {

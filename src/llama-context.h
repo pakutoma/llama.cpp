@@ -130,6 +130,7 @@ struct llama_context {
     bool set_embeddings_layer_inp_attn(bool value);
 
     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
+    ggml_tensor * get_layer_inp_src() const;
     bool supports_embd_row() const;
 
     // h_nextn device buffer, see llama_set_embeddings_nextn_dev()
